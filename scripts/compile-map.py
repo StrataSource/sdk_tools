@@ -91,15 +91,21 @@ def get_bin_directory() -> str:
 	return os.path.abspath(os.path.dirname(__file__) + f'../../../bin/{plat}')
 
 
-def do_replacements(sourcemappath: str, bspfile: str, cmd: str) -> str:
-	template = string.Template(cmd)
-	return template.substitute({
+def do_replacements(sourcemappath: str, bspfile: str, cmd: str, *, shell: bool) -> str | list[str]:
+	values = {
 		'game': args.game,
 		'bspfile': bspfile,
 		'file': sourcemappath,
 		'threads': str(args.threads),
-		'bin': get_bin_directory()
-	})
+		'bin': get_bin_directory(),
+		'vtune': os.getenv('VTUNE', '/opt/intel/oneapi/vtune/latest/bin64/vtune')
+	}
+	if shell:
+		# mapconfig.toml commands may contain shell syntax such as redirections.
+		return string.Template(cmd).substitute(values)
+
+	# Split built-in templates before substitution so each path stays in one argument.
+	return [string.Template(arg).substitute(values) for arg in cmd.split()]
 
 
 # Find config by walking up the tree until we find a maps directory
@@ -138,10 +144,8 @@ def run_config(mapfile: str, config: str, dir: str, output: str | None):
 	
 	# Find and load the toml, if it exists
 	cfile = load_config(find_config(mapfile))
-	if cfile is not None and config in cfile:
-		cfg = cfile[config]
-	else:
-		cfg = configs[config]
+	custom = cfile is not None and config in cfile
+	cfg = cfile[config] if custom else configs[config]
 
 	bspfile = mapfile.replace('.vmf', '.bsp')
 	isbsp = mapfile.endswith('.bsp')
@@ -151,7 +155,8 @@ def run_config(mapfile: str, config: str, dir: str, output: str | None):
 	
 	for step in cfg['steps']:
 		timer.begin_record(step)
-		r = subprocess.run(do_replacements(mapfile, bspfile, cfg[step]), shell=True)
+		command = do_replacements(mapfile, bspfile, cfg[step], shell=custom)
+		r = subprocess.run(command, shell=custom)
 		assert r.returncode == 0
 		timer.end_record()
 
@@ -190,15 +195,9 @@ def main():
 		print('ERROR: perf is not supported on Windows!')
 		exit(1)
 	
-	# Set vtune path
-	vtune_path = os.getenv('VTUNE')
-	if vtune_path is not None:
-		profilers['vtune'] = profilers['vtune'].replace('$vtune', vtune_path)
-	elif os.name == 'win32' and args.profiler == 'vtune':
+	if os.name == 'win32' and args.profiler == 'vtune' and os.getenv('VTUNE') is None:
 		print('ERROR: VTUNE environment variable must point to vtune.exe!')
 		exit(1)
-	else:
-		profilers['vtune'] = profilers['vtune'].replace('$vtune', '/opt/intel/oneapi/vtune/latest/bin64/vtune') # Should pretty much always be installed here
 	
 	# Now run!
 	if args.profiler is not None:
